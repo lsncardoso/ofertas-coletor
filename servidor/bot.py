@@ -947,6 +947,16 @@ def wa_publicar(forcar=False):
                     todas = [(b, x) for b, x in todas if b != a]
                     stat("destaques")
                     time.sleep(5)
+    if WHAPI_ESTILO == "conversa" and WHAPI_TOKEN:
+        with lock:
+            ST["wa_pend"] = {}
+            ST["wa_ult"] = time.time()
+        for n, (a, it) in enumerate(todas[:CONVERSA_MAX]):
+            if n:
+                time.sleep(25)
+            wa_conversa(a, it)
+        salvar()
+        return
     partes = [todas[k:k + WA_MAX] for k in range(0, len(todas), WA_MAX)]
     if WA_POSTS_MAX:
         partes = partes[:WA_POSTS_MAX]
@@ -985,6 +995,87 @@ def wa_publicar(forcar=False):
 
 
 WA_DESTAQUES = int(os.getenv("WA_DESTAQUES", "1"))  # posts de destaque (com prova de preço) por rodada
+CONVERSA_MAX = int(os.getenv("CONVERSA_MAX", "2"))   # estilo "conversa": ofertas (1 por mensagem) por rodada
+
+
+def reais_curto(v):
+    v = float(v)
+    return f"R$ {v:,.0f}".replace(",", ".") if v >= 100 else brl(v)
+
+
+def comentario_oferta(asin, it):
+    """Comentário curto e descontraído, como alguém indicando a oferta para um amigo (DeepSeek)."""
+    with lock:
+        cache = ST.setdefault("coment", {})
+        if asin in cache:
+            return cache[asin]
+    fatos = []
+    if it.get("min30"):
+        fatos.append("está no menor preço dos últimos 30 dias")
+    c = it.get("mercado") or (ST.get("mercado") or {}).get(asin) or {}
+    if c.get("v") == "barato" and (c.get("precos") or c.get("mn")):
+        lj, pr = (c.get("precos") or [[c.get("loja") or "outra loja", c.get("mn")]])[0]
+        fatos.append(f"na {lj} custa {reais_curto(pr)}")
+    if it.get("bdg"):
+        fatos.append(f"selo da Amazon: {it['bdg']}")
+    txt = ""
+    if DEEPSEEK_KEY:
+        try:
+            out = _ds("/chat/completions", {
+                "model": "deepseek-chat", "temperature": 1.0, "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content":
+                              "Você é o dono de um canal brasileiro de ofertas no WhatsApp e escreve como quem indica "
+                              "uma oferta para um amigo: informal, espirituoso, com opinião, sem cara de anúncio. "
+                              "Responda só JSON."},
+                             {"role": "user", "content":
+                              f'Produto: "{it["t"][:150]}"\n'
+                              + (f"Fatos verdadeiros que você pode usar: {'; '.join(fatos)}\n" if fatos else "")
+                              + "Escreva UMA frase (até 18 palavras) comentando a oferta: pode ser uma piada leve, "
+                              "um apelido carinhoso para o produto, uma dica de uso ou uma opinião sincera. "
+                              "Exemplos do tom: 'Olha o pozinho branco que dá energia ao atleta', "
+                              "'Isso numa macarronada de domingo é 10/10', 'Quem reapareceu foi o nosso ruffinão da massa'. "
+                              "Não escreva preços nem porcentagens (eu coloco depois), não invente fatos, "
+                              "nada de palavrão, ofensa ou estereótipo, no máximo 1 emoji. "
+                              'Responda {"frase": "..."}'}]})
+            txt = str(json.loads(out["choices"][0]["message"]["content"]).get("frase") or "").strip()
+        except Exception as e:
+            log(f"Comentário {asin} falhou: {e!r}")
+    if not txt or len(txt) > 160:
+        txt = f"Achado do dia: {curto(it['t'], 60)}."
+    with lock:
+        cache = ST.setdefault("coment", {})
+        cache[asin] = txt
+        for a in list(cache)[:-300]:
+            del cache[a]
+    return txt
+
+
+def wa_conversa(asin, it):
+    """Post no estilo conversa: comentário + 'de X por Y' + link, com prévia (foto e título) do produto."""
+    link = f"{BASE}/dp/{asin}?tag={AMAZON_TAG}"
+    preco = (f"De {reais_curto(it['d'])} por {reais_curto(it['p'])}!" if it.get("d")
+             else f"Por {reais_curto(it['p'])}!")
+    txt = f"{comentario_oferta(asin, it).rstrip('.!')}. {preco}\n{link}"
+    ok = it.get("img") and whapi("link_preview", {"to": WHAPI_PARA, "body": txt, "title": curto(it["t"], 90),
+                                                  "description": "amazon.com.br", "canonical": link,
+                                                  "media": foto_url(it)})
+    if not ok:
+        ok = whapi("text", {"to": WHAPI_PARA, "body": txt})
+    log(f"WhatsApp conversa: {asin} ok={ok}")
+    if ok:
+        with lock:
+            h = ST.get("hoje") or {}
+            dia = datetime.now(TZ).strftime("%Y-%m-%d")
+            if h.get("d") != dia:
+                h = {"d": dia, "itens": {}}
+            h["itens"][asin] = it
+            ST["hoje"] = h
+        registrar_postados([(asin, it)])
+        stat("posts_wa")
+        stat("ofertas_wa")
+        ST["wa_ult_post"] = time.time()
+        ST["wa_alerta_parado"] = False
+    return bool(ok)
 
 
 def texto_destaque(asin, it):
