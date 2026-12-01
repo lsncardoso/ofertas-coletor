@@ -661,6 +661,7 @@ def whapi(tipo, payload):
 DEEPSEEK_KEY = os.getenv("DEEPSEEK_KEY", "").strip()
 MERCADO_MODO = os.getenv("MERCADO_MODO", "observar")   # "observar" (só anota), "filtrar" (barra e põe selo) ou "desligado"
 DS = "https://api.deepseek.com"
+MARGEM_CONCORRENTE = float(os.getenv("MARGEM_CONCORRENTE", "5"))  # % que a Amazon precisa estar abaixo da loja mais barata
 ICONE_MERCADO = {"barato": "✅", "caro": "❌", "inflado": "🎈", "parecido": "≈", "incerto": "❓", "sem_dados": "❓", "erro": "⚠️"}
 
 
@@ -793,9 +794,10 @@ def mercado_checar(asin, it):
     p = float(it["p"])
     with lock:
         c = (ST.get("mercado") or {}).get(asin)
-    if c and c.get("v") != "erro" and time.time() - c["ts"] < 3 * 86400 and abs(c["p"] - p) <= p * 0.02:
+    if c and c.get("v") != "erro" and c.get("ver") == 2 and time.time() - c["ts"] < 3 * 86400 \
+            and abs(c["p"] - p) <= p * 0.02:
         return c
-    c = {"ts": time.time(), "p": p, "t": it["t"][:70], "pc": it["pc"]}
+    c = {"ts": time.time(), "p": p, "t": it["t"][:70], "pc": it["pc"], "ver": 2}
     try:
         ident = identificar(asin, it)
         q = ident.get("busca") or re.sub(r"\s+", " ", curto(re.sub(r"[^\w\s\-./,]", " ", it["t"]), 100)).strip()
@@ -865,8 +867,8 @@ def mercado_checar(asin, it):
                 c["v"] = "caro"            # outra loja pelo menos 10% mais barata
             elif de and tip and de > tip * 1.5 and p > tip * 0.85:
                 c["v"] = "inflado"         # "de" bem acima do mercado e o preço atual quase igual ao normal
-            elif mn and mn >= p * 0.98:
-                c["v"] = "barato"
+            elif mn and p <= min([mn] + [z[1] for z in c.get("precos") or []]) * (1 - MARGEM_CONCORRENTE / 100):
+                c["v"] = "barato"          # Amazon MAIS BARATA que a loja mais barata, por pelo menos a margem
             else:
                 c["v"] = "parecido"
     except Exception as e:
