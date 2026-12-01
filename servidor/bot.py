@@ -388,6 +388,65 @@ def quebrar(texto, f, largura, linhas=2):
     return out
 
 
+FRASES_IA = os.getenv("FRASES_IA", "1") != "0"   # frase engraçada no adesivo das artes (DeepSeek)
+FRASES_RESERVA = ["Seu boleto pediu essa", "Até o cofrinho aprovou", "Preço de quem chegou cedo",
+                  "Corre que é pegadinha do bem", "O fim do mês agradece", "Caçada certeira, chefe",
+                  "Desconto bom é desconto caçado", "Carrinho cheio, bolso feliz"]
+
+
+def frase_divertida(asin, it):
+    """Frase curta, chamativa e engraçada para o adesivo da arte. Fica guardada por produto."""
+    with lock:
+        cache = ST.setdefault("frases", {})
+        if asin in cache:
+            return cache[asin]
+    f = ""
+    if FRASES_IA and DEEPSEEK_KEY:
+        try:
+            out = _ds("/chat/completions", {
+                "model": "deepseek-chat", "temperature": 1.0, "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": "Você escreve frases curtas e engraçadas para um canal "
+                              "brasileiro de ofertas. Responda só JSON."},
+                             {"role": "user", "content":
+                              f'Produto: "{it["t"][:140]}"\nDesconto: {it["pc"]}%\n\n'
+                              "Crie UMA frase para um adesivo na foto: no máximo 6 palavras, engraçada, chamativa, "
+                              "ligada ao produto ou ao uso dele no dia a dia brasileiro. Humor leve: sem ofender "
+                              "ninguém, sem palavrão, sem estereótipos, sem prometer nada falso sobre o produto, "
+                              "sem citar preço nem porcentagem, sem emoji, sem hashtag. "
+                              'Responda {"frase": "..."}'}]})
+            f = str(json.loads(out["choices"][0]["message"]["content"]).get("frase") or "")
+        except Exception as e:
+            log(f"Frase {asin} falhou: {e!r}")
+    f = re.sub(r"[^\w\sÀ-ÿ!?,.\-]", "", f).strip().strip(".")
+    if not f or len(f) > 48:
+        f = FRASES_RESERVA[sum(map(ord, asin)) % len(FRASES_RESERVA)]
+    with lock:
+        cache = ST.setdefault("frases", {})
+        cache[asin] = f
+        for a in list(cache)[:-300]:
+            del cache[a]
+    return f
+
+
+def adesivo_img(txt, maxw, px, rot=4):
+    """Adesivo (balão creme com borda vermelha) com a frase engraçada; devolve RGBA já girado."""
+    from PIL import Image, ImageDraw
+    f = fonte(px, 900)
+    linhas = quebrar(txt, f, maxw - px * 2, linhas=2)
+    lw = max(f.getlength(l) for l in linhas)
+    pad, lh = int(px * 0.8), int(px * 1.2)
+    w, h = int(lw + pad * 2), int(lh * len(linhas) + pad * 1.3)
+    rabo = int(px * 0.7)
+    im = Image.new("RGBA", (w + 12, h + rabo + 12), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([6, 6, w + 6, h + 6], radius=int(px * 0.7), fill=(45, 30, 23, 70))
+    d.rounded_rectangle([0, 0, w, h], radius=int(px * 0.7), fill=CREME, outline=TOMATE, width=max(3, px // 9))
+    d.polygon([(int(w * 0.18), h - 4), (int(w * 0.18) + rabo, h - 4), (int(w * 0.14), h + rabo)], fill=TOMATE)
+    for i, l in enumerate(linhas):
+        d.text((w / 2, pad * 0.65 + lh * i + lh / 2), l, fill=CAFE, font=f, anchor="mm")
+    return im.rotate(rot, expand=True, resample=Image.BICUBIC)
+
+
 def montar_card(asin, it):
     """Post de uma oferta só (1080x1080) no visual Temporada de caça. Devolve o caminho do JPG ou None."""
     try:
@@ -413,6 +472,8 @@ def montar_card(asin, it):
         return None
     tag = etiqueta_img(f"-{it['pc']}%", 118, rot=10)
     tela.paste(tag, (caixa[2] - tag.width - 10, caixa[1] - 30), tag)
+    ad = adesivo_img(frase_divertida(asin, it), 520, 32)
+    tela.paste(ad, (caixa[0] + 14, caixa[3] - ad.height - 10), ad)
     ft = fonte(38, 700)
     y = 740
     for l in quebrar(it["t"], ft, W - 112):
@@ -474,6 +535,8 @@ def montar_status(asin, it, comp=None):
         return None
     tag = etiqueta_img(f"-{it['pc']}%", 150, rot=10)
     tela.paste(tag, (caixa[2] - tag.width + 30, caixa[1] - 60), tag)
+    ad = adesivo_img(frase_divertida(asin, it), 640, 40)
+    tela.paste(ad, (caixa[0] + 10, caixa[3] - ad.height - 12), ad)
     ft = fonte(48, 700)
     y = caixa[3] + 80
     for l in quebrar(it["t"], ft, W - 140, linhas=2):
@@ -635,6 +698,96 @@ def loja_brasileira(url):
     return host.endswith(".br") or caminho.startswith(("/br/", "/pt-br/", "/pt_br/"))
 
 
+UA_NAV = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/126.0 Safari/537.36", "Accept-Language": "pt-BR,pt;q=0.9"}
+
+
+def identificar(asin, it):
+    """A IA tira do título da Amazon só o que identifica o produto (marca, modelo, código, tamanho)."""
+    with lock:
+        c = (ST.get("ident") or {}).get(asin)
+    if c:
+        return c
+    c = {}
+    try:
+        out = _ds("/chat/completions", {
+            "model": "deepseek-chat", "temperature": 0, "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": "Você identifica produtos do varejo. Responda só JSON."},
+                         {"role": "user", "content":
+                          f'Título na Amazon: "{it["t"]}"\n\n'
+                          "Extraia o que identifica o produto exato, sem palavras de marketing. JSON com: "
+                          '"marca", "modelo" (nome/linha do modelo), "codigo" (código do fabricante, ex.: RI7769, '
+                          'SM-A556E; null se não houver), "variacao" (tamanho/capacidade/quantidade que muda o preço, '
+                          'ex.: 136 unidades, 128GB; null se não houver) e "busca" (texto curto, até 8 palavras, '
+                          "para achar ESTE produto em lojas brasileiras: marca + modelo + código + variação)."}]})
+        c = json.loads(out["choices"][0]["message"]["content"])
+    except Exception as e:
+        log(f"Identificar {asin} falhou: {e!r}")
+    c = {k: (str(v)[:80] if v not in (None, "", "null") else None) for k, v in (c or {}).items()}
+    if c.get("busca"):
+        with lock:
+            d = ST.setdefault("ident", {})
+            d[asin] = c
+            for a in list(d)[:-500]:
+                del d[a]
+    return c
+
+
+def _preco_estr(x):
+    """Preço de dado estruturado: '1299.90' é ponto decimal; '1.299,90' segue o formato brasileiro."""
+    s = str(x or "").strip()
+    if re.fullmatch(r"\d+(\.\d{1,2})?", s):
+        v = float(s)
+        return v if v > 0 else None
+    return _num(s)
+
+
+def ler_preco_pagina(url):
+    """Abre a página da loja e lê o preço dos dados estruturados (JSON-LD / meta tags), sem IA."""
+    try:
+        r = requests.get(url, headers=UA_NAV, timeout=12)
+        if not r.ok:
+            return None, "", None
+        h = r.text[:2_000_000]
+    except requests.RequestException:
+        return None, "", None
+    achados = []
+
+    def andar(o):
+        if isinstance(o, list):
+            for x in o:
+                andar(x)
+        elif isinstance(o, dict):
+            tp = o.get("@type")
+            tp = " ".join(tp) if isinstance(tp, list) else str(tp or "")
+            if "Product" in tp:
+                ofs = o.get("offers") or {}
+                for of in (ofs if isinstance(ofs, list) else [ofs]):
+                    if isinstance(of, dict):
+                        p = _preco_estr(of.get("price") or of.get("lowPrice"))
+                        moeda = str(of.get("priceCurrency") or "BRL").upper()
+                        disp = str(of.get("availability") or "")
+                        if p and moeda == "BRL":
+                            achados.append((p, str(o.get("name") or "")[:120], "OutOfStock" not in disp))
+            for v in o.values():
+                if isinstance(v, (dict, list)):
+                    andar(v)
+    for bloco in re.findall(r'<script[^>]+ld\+json[^>]*>(.*?)</script>', h, re.S | re.I):
+        try:
+            andar(json.loads(bloco.strip()))
+        except Exception:
+            pass
+    if achados:
+        com = [a for a in achados if a[2]] or achados
+        return min(com, key=lambda a: a[0])
+    m = (re.search(r'itemprop=["\']price["\'][^>]*content=["\']([\d.,]+)', h)
+         or re.search(r'property=["\']product:price:amount["\'][^>]*content=["\']([\d.,]+)', h))
+    if m:
+        tt = re.search(r"<title[^>]*>(.*?)</title>", h, re.S | re.I)
+        return _preco_estr(m.group(1)), html.unescape(tt.group(1).strip())[:120] if tt else "", None
+    return None, "", None
+
+
 def mercado_checar(asin, it):
     """Busca o produto em outras lojas e pede à IA o veredito. Resultado fica 3 dias em cache."""
     p = float(it["p"])
@@ -644,19 +797,37 @@ def mercado_checar(asin, it):
         return c
     c = {"ts": time.time(), "p": p, "t": it["t"][:70], "pc": it["pc"]}
     try:
-        q = re.sub(r"[^\w\s\-./,]", " ", it["t"])
-        q = re.sub(r"\s+", " ", curto(q, 100)).strip() + " preço Brasil"
-        res = [x for x in _ds("/v1/tools/search", {"query": q[:128], "count": 15}).get("results", [])
-               if loja_brasileira(x.get("url") or "")]
+        ident = identificar(asin, it)
+        q = ident.get("busca") or re.sub(r"\s+", " ", curto(re.sub(r"[^\w\s\-./,]", " ", it["t"]), 100)).strip()
+        res, vistos = [], set()
+        for qq in (q + " preço", q + " comprar loja"):
+            for x in _ds("/v1/tools/search", {"query": qq[:128], "count": 15}).get("results", []):
+                u = x.get("url") or ""
+                if loja_brasileira(u) and "amazon." not in u and u not in vistos:
+                    vistos.add(u)
+                    res.append(x)
         stat("mercado_buscas")
         if not res:
             c["v"] = "sem_dados"
         else:
-            fontes = "\n".join(
-                f"- [{x.get('site_name') or ''}] {(x.get('title') or '')[:120]} | "
-                f"{(x.get('summary') or x.get('snippet') or '')[:500]}" for x in res[:8])
+            from concurrent.futures import ThreadPoolExecutor
+            res = res[:8]
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                lidos = list(ex.map(ler_preco_pagina, [x["url"] for x in res[:6]]))
+            lidos += [(None, "", None)] * (len(res) - len(lidos))
+            c["lidos"] = sum(1 for pp, _, _ in lidos if pp)
+            linhas = []
+            for x, (pp, nome, disp) in zip(res, lidos):
+                host = re.sub(r"^www\.", "", re.match(r"https?://([^/]+)", x["url"]).group(1))
+                extra = (f" | PREÇO LIDO NA PÁGINA AGORA: R$ {pp:.2f}" + (f" ({nome})" if nome else "")
+                         + (" | ESGOTADO" if disp is False else "")) if pp else ""
+                linhas.append(f"- [{host}] {(x.get('title') or '')[:120]}{extra} | "
+                              f"{(x.get('summary') or x.get('snippet') or '')[:400]}")
+            fontes = "\n".join(linhas)
+            idt = ", ".join(f"{k}: {v}" for k, v in ident.items() if v and k != "busca")
             d = it.get("d")
-            prompt = (f'Produto na Amazon: "{it["t"]}"\nPreço atual na Amazon: R$ {p:.2f}\n'
+            prompt = (f'Produto na Amazon: "{it["t"]}"\n' + (f"Identificação: {idt}\n" if idt else "") +
+                      f'Preço atual na Amazon: R$ {p:.2f}\n'
                       f'Preço "de" anunciado pela Amazon: {f"R$ {float(d):.2f}" if d else "não informado"}\n\n'
                       f"Resultados de busca em outras lojas:\n{fontes}\n\n"
                       "Responda em JSON com as chaves:\n"
@@ -671,7 +842,9 @@ def mercado_checar(asin, it):
                       "Use apenas preços em reais (R$) de lojas brasileiras que aparecem nos resultados. "
                       "Ignore preços em dólar, euro ou de sites internacionais e de importação, "
                       "porque com impostos o produto chega ao Brasil custando muito mais. "
-                      "Ignore também preços de produtos usados, recondicionados ou de outro modelo. Não invente.")
+                      "Ignore também preços de produtos usados, recondicionados, esgotados ou de outro modelo/variação. "
+                      "Quando houver 'PREÇO LIDO NA PÁGINA AGORA', use esse valor: ele é o preço real da loja; "
+                      "o resumo da busca pode estar desatualizado. Em 'loja', use o nome comercial (ex.: Magazine Luiza, KaBuM!). Não invente.")
             out = _ds("/chat/completions", {
                 "model": "deepseek-chat", "temperature": 0, "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": "Você compara preços no varejo brasileiro. Responda só JSON."},
@@ -950,6 +1123,8 @@ def montar_card_grupo(asin, it, comp):
         w = int(fe.getlength(te) + 44)
         d.rounded_rectangle([caixa[2] - w - 24, caixa[3] - 74, caixa[2] - 24, caixa[3] - 24], radius=25, fill=CAFE)
         d.text((caixa[2] - 24 - w / 2, caixa[3] - 49), te, fill=CREME, font=fe, anchor="mm")
+    ad = adesivo_img(frase_divertida(asin, it), 500, 30)
+    tela.paste(ad, (caixa[0] + 12, caixa[3] - ad.height - 10), ad)
     ft = fonte(34, 700)
     y = 612
     for l in quebrar(it["t"], ft, W - 100, linhas=2):
