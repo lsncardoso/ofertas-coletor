@@ -184,6 +184,9 @@ WHAPI_TOKEN = os.getenv("WHAPI_TOKEN", "").strip()  # se preenchido, posta pelo 
 WHAPI_PARA = os.getenv("WHAPI_PARA", "").strip()    # ex.: 120363432321331568@newsletter
 WHAPI_ESTILO = os.getenv("WHAPI_ESTILO", "unica")  # "unica" (colagem + lista numa mensagem), "individual" ou "colagem"
 WA_CANAL_LINK = os.getenv("WA_CANAL_LINK", "").strip()  # link de convite do Canal (vai no rodapé de todo post)
+WHAPI_GRUPO = os.getenv("WHAPI_GRUPO", "").strip()    # grupo VIP (…@g.us): só as melhores, com comparação de preço
+GRUPO_MAX_DIA = int(os.getenv("GRUPO_MAX_DIA", "8"))   # no máximo tantos posts por dia no grupo
+GRUPO_MIN_PC = int(os.getenv("GRUPO_MIN_PC", "40"))    # desconto mínimo para ir ao grupo
 NUM = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
 
 
@@ -441,58 +444,75 @@ def montar_card(asin, it):
     return caminho
 
 
-def montar_status(asin, it):
-    """Arte vertical (1080x1920) para o Status do WhatsApp, no visual Temporada de caça."""
+def montar_status(asin, it, comp=None):
+    """Arte vertical (1080x1920) para o Status do WhatsApp, no visual Temporada de caça.
+    comp: lista [(loja, preço), ...] da comparação com outras lojas (DeepSeek)."""
     try:
         from PIL import Image, ImageDraw
     except ImportError:
         return None
+    comp = [(l, float(p)) for l, p in (comp or []) if p][:4]
     W, H = 1080, 1920
     tela = Image.new("RGB", (W, H), CREME)
     d = ImageDraw.Draw(tela)
     f = fonte(30, 700)
     pw = int(f.getlength("TEMPORADA DE CAÇA: ABERTA") + 30 * 3.2)
-    pilula(d, (W - pw) // 2, 110, 30)
+    pilula(d, (W - pw) // 2, 90, 30)
     fm = fonte(64)
     larg = fm.getlength("caça-descontos")
     logo = logo_img(84)
     x0 = (W - larg - 104) / 2
-    tela.paste(logo, (int(x0), 214), logo)
-    marca_texto(d, (x0 + 104, 278), 64)
-    caixa = [70, 350, W - 70, 1160]
+    tela.paste(logo, (int(x0), 190), logo)
+    marca_texto(d, (x0 + 104, 254), 64)
+    caixa = [70, 320, W - 70, 1000 - 45 * len(comp) if comp else 1140]
     d.rounded_rectangle(caixa, radius=44, fill=(255, 255, 255))
     try:
-        img = foto_produto(it, (caixa[2] - caixa[0] - 140, caixa[3] - caixa[1] - 140))
+        img = foto_produto(it, (caixa[2] - caixa[0] - 140, caixa[3] - caixa[1] - 120))
         tela.paste(img, ((W - img.width) // 2, caixa[1] + (caixa[3] - caixa[1] - img.height) // 2))
     except Exception as e:
         log(f"Foto {asin} falhou no status: {e}")
         return None
     tag = etiqueta_img(f"-{it['pc']}%", 150, rot=10)
     tela.paste(tag, (caixa[2] - tag.width + 30, caixa[1] - 60), tag)
-    ft = fonte(50, 700)
-    y = 1240
-    for l in quebrar(it["t"], ft, W - 140, linhas=3):
+    ft = fonte(48, 700)
+    y = caixa[3] + 80
+    for l in quebrar(it["t"], ft, W - 140, linhas=2):
         d.text((W / 2, y), l, fill=CAFE, font=ft, anchor="ms")
-        y += 64
-    y += 20
+        y += 60
+    y += 10
     if it.get("d"):
-        fd = fonte(44, 500)
+        fd = fonte(42, 500)
         de = "de " + brl(it["d"]) + " por"
-        d.text((W / 2, y + 30), de, fill=MARROM, font=fd, anchor="ms")
+        d.text((W / 2, y + 28), de, fill=MARROM, font=fd, anchor="ms")
         dl = fd.getlength(brl(it["d"]))
         xs = W / 2 - fd.getlength(de) / 2 + fd.getlength("de ")
-        d.line([xs, y + 15, xs + dl, y + 15], fill=MARROM, width=4)
-        y += 50
-    d.text((W / 2, y + 120), brl(it["p"]), fill=TOMATE, font=fonte(140), anchor="ms")
-    if it.get("min30"):
+        d.line([xs, y + 14, xs + dl, y + 14], fill=MARROM, width=4)
+        y += 46
+    d.text((W / 2, y + 120), brl(it["p"]), fill=TOMATE, font=fonte(136), anchor="ms")
+    y += 150
+    if comp:
+        lh = 58
+        bx = [110, y + 10, W - 110, y + 30 + 76 + lh * (len(comp) + 1)]
+        d.rounded_rectangle(bx, radius=28, fill=(255, 255, 255))
+        d.text((W / 2, bx[1] + 46), "PESQUISAMOS EM LOJAS BRASILEIRAS", fill=MARROM, font=fonte(24, 700), anchor="ms")
+        fl, fv = fonte(34, 500), fonte(34, 700)
+        yy = bx[1] + 76 + 38
+        for loja, p in comp:
+            d.text((bx[0] + 40, yy), loja[:24], fill=CAFE, font=fl, anchor="ls")
+            d.text((bx[2] - 40, yy), brl(p), fill=CAFE, font=fv, anchor="rs")
+            yy += lh
+        d.line([bx[0] + 40, yy - 40, bx[2] - 40, yy - 40], fill=(234, 223, 203), width=2)
+        d.text((bx[0] + 40, yy), "Amazon (no canal)", fill=TOMATE, font=fonte(34, 900), anchor="ls")
+        d.text((bx[2] - 40, yy), brl(it["p"]), fill=TOMATE, font=fonte(34, 900), anchor="rs")
+    elif it.get("min30"):
         fc = fonte(30, 700)
         c = "Menor preço em 30 dias"
         w = int(fc.getlength(c) + 56)
-        d.rounded_rectangle([(W - w) // 2, y + 160, (W + w) // 2, y + 220], radius=30, fill=CAFE)
-        d.text((W / 2, y + 190), c, fill=CREME, font=fc, anchor="mm")
-    d.rounded_rectangle([90, H - 200, W - 90, H - 60], radius=70, fill=TOMATE)
-    d.text((W / 2, H - 150), "Ofertas assim todo dia no canal", fill=CREME, font=fonte(42), anchor="mm")
-    d.text((W / 2, H - 98), "link na legenda · entre grátis", fill=CREME, font=fonte(28, 700), anchor="mm")
+        d.rounded_rectangle([(W - w) // 2, y + 10, (W + w) // 2, y + 70], radius=30, fill=CAFE)
+        d.text((W / 2, y + 40), c, fill=CREME, font=fc, anchor="mm")
+    d.rounded_rectangle([90, H - 190, W - 90, H - 50], radius=70, fill=TOMATE)
+    d.text((W / 2, H - 140), "Ofertas assim todo dia no canal", fill=CREME, font=fonte(42), anchor="mm")
+    d.text((W / 2, H - 88), "link na legenda · entre grátis", fill=CREME, font=fonte(28, 700), anchor="mm")
     caminho = os.path.abspath("status_oferta.jpg")
     tela.save(caminho, "JPEG", quality=92)
     return caminho
@@ -517,7 +537,9 @@ def arte_status(chat, pedido):
             enviar(chat, "Não achei essa oferta nos dados de agora (precisa estar com 35%+ de desconto).")
             return
         a, it = cand[0]
-        arq = montar_status(a, it)
+        c = (ST.get("mercado") or {}).get(a) or it.get("mercado") or {}
+        comp = c.get("precos") or ([[c.get("loja") or "outra loja", c["mn"]]] if c.get("mn") else [])
+        arq = montar_status(a, it, comp if c.get("v") == "barato" else None)
         if not arq:
             enviar(chat, "Não consegui baixar a foto do produto para montar a arte.")
             return
@@ -868,6 +890,11 @@ def wa_destaque(asin, it):
         ok = whapi("text", {"to": WHAPI_PARA, "body": txt, "typing_time": 0})
     log(f"WhatsApp: destaque {asin} ok={ok}")
     if ok:
+        try:
+            wa_grupo(asin, it)
+        except Exception as e:
+            log(f"Grupo VIP falhou: {e!r}")
+    if ok:
         with lock:
             h = ST.get("hoje") or {}
             dia = datetime.now(TZ).strftime("%Y-%m-%d")
@@ -888,6 +915,162 @@ def wa_para_html(t):
     t = re.sub(r"\*([^*\n]+)\*", r"<b>\1</b>", t)
     t = re.sub(r"(?<![\w/])_([^_\n]+)_(?![\w/])", r"<i>\1</i>", t)
     return re.sub(r"~([^~\n]+)~", r"<s>\1</s>", t)
+
+
+def montar_card_grupo(asin, it, comp):
+    """Arte quadrada do grupo VIP: foto grande, desconto, preço e a comparação com outras lojas."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    comp = [(l, float(p)) for l, p in (comp or []) if p][:3]
+    W = 1080
+    tela = Image.new("RGB", (W, W), CREME)
+    d = ImageDraw.Draw(tela)
+    d.rectangle([0, 0, W, 112], fill=CAFE)
+    f = fonte(40)
+    d.ellipse([52, 40, 84, 72], fill=VERDE)
+    d.text((104, 58), "ACHADO VIP", fill=CREME, font=f, anchor="lm")
+    marca_texto(d, (W - 52, 72), 36, cor=CREME, anchor="rs")
+    caixa = [48, 140, W - 48, 560]
+    d.rounded_rectangle(caixa, radius=30, fill=(255, 255, 255))
+    try:
+        img = foto_produto(it, (caixa[2] - caixa[0] - 300, caixa[3] - caixa[1] - 50))
+        tela.paste(img, (caixa[0] + 40 + (caixa[2] - caixa[0] - 300 - img.width) // 2,
+                         caixa[1] + (caixa[3] - caixa[1] - img.height) // 2))
+    except Exception as e:
+        log(f"Foto {asin} falhou no card do grupo: {e}")
+        return None
+    tag = etiqueta_img(f"-{it['pc']}%", 120, rot=10)
+    tela.paste(tag, (caixa[2] - tag.width + 18, caixa[1] + 20), tag)
+    eco = econ(it)
+    if eco >= 20:
+        fe = fonte(28, 800)
+        te = f"economize {brl(eco)}"
+        w = int(fe.getlength(te) + 44)
+        d.rounded_rectangle([caixa[2] - w - 24, caixa[3] - 74, caixa[2] - 24, caixa[3] - 24], radius=25, fill=CAFE)
+        d.text((caixa[2] - 24 - w / 2, caixa[3] - 49), te, fill=CREME, font=fe, anchor="mm")
+    ft = fonte(34, 700)
+    y = 612
+    for l in quebrar(it["t"], ft, W - 100, linhas=2):
+        d.text((50, y), l, fill=CAFE, font=ft, anchor="ls")
+        y += 44
+    fp = fonte(86)
+    preco = brl(it["p"])
+    d.text((46, y + 78), preco, fill=TOMATE, font=fp, anchor="ls")
+    if it.get("d"):
+        fd = fonte(32, 500)
+        x0 = 46 + fp.getlength(preco) + 22
+        de = brl(it["d"])
+        d.text((x0, y + 76), de, fill=MARROM, font=fd, anchor="ls")
+        d.line([x0, y + 64, x0 + fd.getlength(de), y + 64], fill=MARROM, width=3)
+    y += 108
+    if comp:
+        lh = 46
+        bx = [48, y, W - 48, min(W - 24, y + 62 + lh * (len(comp) + 1))]
+        d.rounded_rectangle(bx, radius=24, fill=(255, 255, 255))
+        d.text((bx[0] + 30, bx[1] + 42), "PREÇO CONFERIDO EM LOJAS BRASILEIRAS", fill=MARROM, font=fonte(22, 800), anchor="ls")
+        fl, fv = fonte(28, 500), fonte(28, 700)
+        yy = bx[1] + 42 + lh
+        for loja, p in comp:
+            d.text((bx[0] + 30, yy), loja[:28], fill=CAFE, font=fl, anchor="ls")
+            d.text((bx[2] - 30, yy), brl(p), fill=CAFE, font=fv, anchor="rs")
+            yy += lh
+        d.text((bx[0] + 30, yy), "Amazon (o link do post)", fill=TOMATE, font=fonte(28, 900), anchor="ls")
+        d.text((bx[2] - 30, yy), brl(it["p"]), fill=TOMATE, font=fonte(28, 900), anchor="rs")
+    caminho = os.path.abspath("grupo_card.jpg")
+    tela.save(caminho, "JPEG", quality=90)
+    return caminho
+
+
+def comp_de(asin, it):
+    """Comparação com outras lojas (DeepSeek) da oferta, se o veredito foi 'mais barato na Amazon'."""
+    c = it.get("mercado") or (ST.get("mercado") or {}).get(asin) or {}
+    if c.get("v") != "barato":
+        return []
+    return c.get("precos") or ([[c.get("loja") or "outra loja", c["mn"]]] if c.get("mn") else [])
+
+
+def texto_grupo(asin, it, comp):
+    de = f"~{brl(it['d'])}~ ➜ " if it.get("d") else ""
+    eco = econ(it)
+    linhas = "\n".join(f"❌ {loja}: {brl(p)}" for loja, p in comp[:4])
+    return (f"🚨 *ACHADO VIP* 🚨\n\n"
+            f"*{curto(it['t'], 90)}*\n\n"
+            f"{de}*{brl(it['p'])}*  🔥 *{it['pc']}% OFF*\n"
+            + (f"💰 Você economiza *{brl(eco)}*\n" if eco >= 20 else "")
+            + f"\n🔎 *Pesquisamos em outras lojas:*\n{linhas}\n✅ *Amazon: {brl(it['p'])}, o menor preço*\n\n"
+            f"🛒 {BASE}/dp/{asin}?tag={AMAZON_TAG}\n\n"
+            f"_⏱️ Preço de {datetime.now(TZ).strftime('%d/%m às %H:%M')}; pode acabar a qualquer momento._")
+
+
+def wa_grupo(asin, it, forcar=False):
+    """Repassa ao grupo VIP só as melhores: com foto, comparação de preço confirmada e desconto alto."""
+    if not (WHAPI_TOKEN and WHAPI_GRUPO and it.get("img")):
+        return False
+    comp = comp_de(asin, it)
+    if not comp or (it["pc"] < GRUPO_MIN_PC and not forcar):
+        return False
+    dia = datetime.now(TZ).strftime("%Y-%m-%d")
+    with lock:
+        g = ST.get("grupo") or {}
+        if g.get("d") != dia:
+            g = {"d": dia, "n": 0, "ids": g.get("ids", [])[-200:]}
+        if asin in g["ids"] or (g["n"] >= GRUPO_MAX_DIA and not forcar):
+            return False
+    card = montar_card_grupo(asin, it, comp)
+    if not card:
+        return False
+    with open(card, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode()
+    ok = whapi("image", {"to": WHAPI_GRUPO, "caption": texto_grupo(asin, it, comp),
+                         "media": f"data:image/jpeg;name=vip.jpg;base64,{b64}"})
+    log(f"Grupo VIP: {asin} ok={ok}")
+    if ok:
+        with lock:
+            g["n"] += 1
+            g["ids"].append(asin)
+            ST["grupo"] = g
+        stat("posts_grupo")
+    return bool(ok)
+
+
+def listar_grupos(chat):
+    try:
+        r = requests.get("https://gate.whapi.cloud/groups", params={"count": 100}, timeout=30,
+                         headers={"Authorization": f"Bearer {WHAPI_TOKEN}", "Accept": "application/json"})
+        gs = (r.json() or {}).get("groups") or []
+        if not gs:
+            enviar(chat, f"Nenhum grupo encontrado ({r.status_code}).")
+            return
+        enviar(chat, "Seus grupos (copie o ID para WHAPI_GRUPO no .env):\n\n" +
+               "\n".join(f"• {html.escape(x.get('name') or '?')}\n<code>{x.get('id')}</code>" for x in gs[:40]))
+    except Exception as e:
+        enviar(chat, f"Falhou: {html.escape(str(e)[:200])}")
+
+
+def teste_grupo(chat):
+    """Mostra no Telegram como ficaria o post do grupo VIP, com a última oferta que tem comparação de preço."""
+    try:
+        merc = ST.get("mercado") or {}
+        ult = ST.get("ultimos") or {}
+        cand = [(a, ult[a]) for a in reversed(list(ult)) if a in merc and merc[a].get("v") == "barato"]
+        if not cand:
+            enviar(chat, "Ainda não tenho oferta postada com comparação de preço confirmada. Tente mais tarde.")
+            return
+        a, it = cand[0]
+        comp = comp_de(a, it)
+        card = montar_card_grupo(a, it, comp)
+        leg = wa_para_html(texto_grupo(a, it, comp))
+        if card:
+            with open(card, "rb") as f:
+                requests.post(TG + "/sendPhoto", data={"chat_id": chat, "caption": leg[:1024], "parse_mode": "HTML"},
+                              files={"photo": f}, timeout=60)
+        else:
+            enviar(chat, leg)
+    except Exception as e:
+        log(f"teste grupo: {e!r}")
+        enviar(chat, f"Falhou: {html.escape(str(e)[:200])}")
 
 
 def teste_destaque(chat):
@@ -1121,6 +1304,11 @@ def ouvir_telegram():
                 pedido = (m.get("text") or "")[5:].strip()
                 threading.Thread(target=arte_status, args=(chat, pedido), daemon=True).start()
                 enviar(chat, "🎨 Montando a arte para o Status…")
+            elif txt.startswith("/grupos") and chat in ADMINS:
+                threading.Thread(target=listar_grupos, args=(chat,), daemon=True).start()
+            elif txt.startswith("/testegrupo") and chat in ADMINS:
+                threading.Thread(target=teste_grupo, args=(chat,), daemon=True).start()
+                enviar(chat, "🧪 Montando um post de teste do grupo VIP…")
             elif txt.startswith("/testedestaque") and chat in ADMINS:
                 threading.Thread(target=teste_destaque, args=(chat,), daemon=True).start()
                 enviar(chat, "🧪 Montando um destaque de teste com uma oferta real (leva até 1 min)…")
