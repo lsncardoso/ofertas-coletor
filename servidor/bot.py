@@ -947,16 +947,28 @@ def wa_publicar(forcar=False):
                     todas = [(b, x) for b, x in todas if b != a]
                     stat("destaques")
                     time.sleep(5)
-    if WHAPI_ESTILO == "conversa" and WHAPI_TOKEN:
-        with lock:
-            ST["wa_pend"] = {}
-            ST["wa_ult"] = time.time()
+    if WHAPI_ESTILO in ("conversa", "misto") and WHAPI_TOKEN:
+        # "conversa": só as melhores, uma por mensagem; "misto": as melhores em conversa + o resto na colagem
+        feitas = []
         for n, (a, it) in enumerate(todas[:CONVERSA_MAX]):
             if n:
                 time.sleep(25)
-            wa_conversa(a, it)
-        salvar()
-        return
+            if wa_conversa(a, it):
+                feitas.append(a)
+        if WHAPI_ESTILO == "conversa":
+            with lock:
+                ST["wa_pend"] = {}
+                ST["wa_ult"] = time.time()
+            salvar()
+            return
+        todas = [(a, it) for a, it in todas if a not in feitas]
+        if not todas:
+            with lock:
+                ST["wa_pend"] = {}
+                ST["wa_ult"] = time.time()
+            salvar()
+            return
+        time.sleep(25)
     partes = [todas[k:k + WA_MAX] for k in range(0, len(todas), WA_MAX)]
     if WA_POSTS_MAX:
         partes = partes[:WA_POSTS_MAX]
@@ -1414,7 +1426,7 @@ def wa_post(top, rotulo="", extra=0, ultimo=True, titulo=None, sub=""):
         if colagem:
             with open(colagem, "rb") as f:
                 b64 = base64.b64encode(f.read()).decode()
-        if b64 and WHAPI_ESTILO == "unica":
+        if b64 and WHAPI_ESTILO in ("unica", "misto"):
             # UMA mensagem: colagem grande em cima, lista numerada com links como legenda
             ok = whapi("image", {"to": WHAPI_PARA, "caption": texto,
                                  "media": f"data:image/jpeg;name=ofertas.jpg;base64,{b64}"})
