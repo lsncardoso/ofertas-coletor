@@ -10,6 +10,10 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import requests
+try:
+    import vitrine  # site com as ofertas postadas (vitrine.py ao lado do bot.py)
+except ImportError:
+    vitrine = None
 
 # ---------- configuração (arquivo .env) ----------
 TOKEN = os.environ["TELEGRAM_TOKEN"]
@@ -2046,6 +2050,12 @@ def registrar_postados(itens):
             del u[a]
         for a in [a for a, (c, t) in p.items() if agora - t > 60 * 86400]:
             del p[a]
+    if vitrine:  # fora do lock: a comparação e a frase podem consultar o cache
+        for a, it in itens:
+            vitrine.registrar("amazon", a, it.get("t"), it.get("p"), it.get("d"),
+                              img=foto_url(it), url=f"{BASE}/dp/{a}?tag={AMAZON_TAG}", cat=it.get("cat"),
+                              nota=it.get("nota"), aval=it.get("na"), comp=comp_de(a, it),
+                              frase=(ST.get("frases") or {}).get(a))
 
 
 def nome_cat(c):
